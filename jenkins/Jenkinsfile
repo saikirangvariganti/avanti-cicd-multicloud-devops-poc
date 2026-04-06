@@ -1,0 +1,82 @@
+// Declarative Jenkins Pipeline — Avanti Multi-Cloud DevOps
+// Compatible with Jenkins shared library in jenkins/shared-library/
+
+@Library('avanti-devops-lib') _
+
+pipeline {
+    agent {
+        docker {
+            image 'devops-build-agent:latest'
+            args '--user=builder'
+        }
+    }
+
+    parameters {
+        choice(name: 'ENVIRONMENT', choices: ['dev', 'staging', 'prod'], description: 'Target environment')
+        string(name: 'VERSION',     defaultValue: 'latest', description: 'Image tag to deploy')
+        booleanParam(name: 'DRY_RUN', defaultValue: true,  description: 'Terraform plan only, no apply')
+    }
+
+    environment {
+        AWS_REGION  = 'eu-west-2'
+        AZURE_LOC   = 'uksouth'
+        TF_VERSION  = '1.7.0'
+    }
+
+    stages {
+        stage('Lint') {
+            steps {
+                sh 'flake8 scripts/ tests/ --max-line-length=120'
+                sh 'black --check scripts/ tests/'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh 'pip install -r requirements.txt'
+                sh 'pytest tests/ -v --tb=short'
+            }
+            post {
+                always {
+                    junit 'test-results/*.xml'
+                }
+            }
+        }
+
+        stage('Build Docker') {
+            parallel {
+                stage('Build Agent') {
+                    steps {
+                        sh 'docker build -t devops-build-agent:${VERSION} docker/build-agent/'
+                    }
+                }
+                stage('Test Runner') {
+                    steps {
+                        sh 'docker build -t devops-test-runner:${VERSION} docker/test-runner/'
+                    }
+                }
+            }
+        }
+
+        stage('Terraform Plan') {
+            steps {
+                terraformPlan(env: params.ENVIRONMENT, cloud: 'aws')
+                terraformPlan(env: params.ENVIRONMENT, cloud: 'azure')
+            }
+        }
+
+        stage('Deploy') {
+            when {
+                expression { !params.DRY_RUN }
+            }
+            steps {
+                awsDeploy(env: params.ENVIRONMENT, version: params.VERSION)
+            }
+        }
+    }
+
+    post {
+        success { echo "Pipeline succeeded: ${params.ENVIRONMENT} v${params.VERSION}" }
+        failure { echo "Pipeline failed — check logs for details" }
+    }
+}

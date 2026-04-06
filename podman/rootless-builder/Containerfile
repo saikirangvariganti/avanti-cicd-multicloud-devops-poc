@@ -1,0 +1,13 @@
+# Rootless Podman build image — no root daemon required
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential gcc g++ python3 python3-pip git curl ca-certificates \
+    slirp4netns fuse-overlayfs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user for rootless operation
+RUN useradd -m -u 1000 -s /bin/bash podman-builder
+USER podman-builder
+WORKDIR /build
+CMD ["/bin/bash"]

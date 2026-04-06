@@ -1,0 +1,99 @@
+name: Build Pipeline
+
+on:
+  push:
+    branches: [main, develop, "feature/**"]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+  TF_VERSION: "1.7.0"
+
+jobs:
+  lint:
+    name: Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install flake8 black shellcheck-py
+      - run: flake8 scripts/ tests/ --max-line-length=120
+      - run: black --check scripts/ tests/
+      - run: shellcheck scripts/*.sh
+
+  test:
+    name: Test Suite
+    runs-on: ubuntu-latest
+    needs: lint
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest tests/ -v --tb=short --cov=scripts --cov-report=xml
+      - uses: codecov/codecov-action@v4
+        if: matrix.python-version == '3.11'
+        with:
+          file: ./coverage.xml
+
+  build-docker:
+    name: Build Docker Images
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build build-agent image
+        uses: docker/build-push-action@v5
+        with:
+          context: docker/build-agent
+          push: false
+          tags: devops-build-agent:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build test-runner image
+        uses: docker/build-push-action@v5
+        with:
+          context: docker/test-runner
+          push: false
+          tags: devops-test-runner:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  terraform-validate:
+    name: Terraform Validate
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - name: Validate AWS modules
+        run: |
+          for mod in terraform/aws/*/; do
+            echo "Validating $mod"
+            cd "$mod"
+            terraform init -backend=false
+            terraform validate
+            cd - > /dev/null
+          done
+      - name: Validate Azure modules
+        run: |
+          for mod in terraform/azure/*/; do
+            echo "Validating $mod"
+            cd "$mod"
+            terraform init -backend=false
+            terraform validate
+            cd - > /dev/null
+          done
